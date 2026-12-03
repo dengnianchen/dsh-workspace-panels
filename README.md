@@ -17,13 +17,13 @@ DSH 的右侧栏原本是"把某个事实看近一点"的地方：文件、Git�
 DSH 插件页 → **添加插件**，填入：
 
 ```
-github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.2
+github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.4
 ```
 
 或者让 Agent 用 `plugin_manager` 装同一个规格：
 
 ```text
-plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.2
+plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.4
 ```
 
 安装后无需配置。装的是 git tag 快照；升级换 tag 重装即可（见 [开发](#开发)）。
@@ -201,7 +201,7 @@ export async function createHandlers(context) {
 - `api.files.readText` / `listDir`、`panel.css`、主题变量与 `api.theme.scheme` 正常；
 - 切到另一个工作区的会话后，只显示该工作区的视图（空态给出确切路径）。
 
-尚未逐项验证：`keepMounted` 切走再切回的状态保持、「切换视图」回列表、`panel.json` 写坏时的告警行、浅色主题观感、`mount()` 原生分支、Host 模块的超时与并发。
+尚未逐项验证：`panel.json` 写坏时的告警行、浅色主题观感、`mount()` 原生分支、Host 模块的超时与并发。
 
 ## 开发
 
@@ -243,6 +243,7 @@ cp -r examples/self-check <workspace>/.dsh/panels/my-view
 - 视图发出的请求受浏览器同源/CORS 约束；读工作区文件只能走 `api.files` 或 Host 模块。
 - 同一视图可以同时开在多个标签页里：入口模块会被实例化多份，不要用模块级全局变量存状态（Host 模块的模块级变量则是跨请求共享的，可用作缓存）。
 - 标签页切走后视图保持挂载：定时器与轮询继续跑，重任务请自己按 `document.visibilityState` 降频。
+- 「切回会话后回到选择列表」这个问题已在 0.1.0-alpha.4 修掉：现在标签页只认它自己的导航记录（或本次打开时选的视图），只有「切换视图」才会显式打开列表。
 - 「开始」页的卡片由谁渲染取决于 profile：装了接管「开始」页的插件时，卡片点击固定是"开标签页"，插件拿不到卡片级菜单。
 
 ## License
