@@ -67,6 +67,10 @@ window.__ModuleLoader__.load({
 .wswp-picker-title{font-size:11px;color:var(--dsw-alias-label-tertiary);padding:2px 2px 4px}
 .wswp-picker-row{display:flex;align-items:flex-start;gap:8px;width:100%;box-sizing:border-box;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
 .wswp-picker-row:hover{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l2)}
+.wswp-switch{display:flex;flex-direction:column;gap:6px;padding:8px 10px 10px;overflow-y:auto;min-height:0}
+.wswp-switch-head{display:flex;align-items:center;gap:6px;flex:none}
+.wswp-switch-filter{flex:1 1 auto;box-sizing:border-box;height:26px;padding:0 8px;border-radius:6px;border:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;outline:none;min-width:0}
+.wswp-switch-filter:focus{border-color:var(--dsw-alias-brand-primary)}
 .wswp-picker-row[data-active="true"]{border-color:var(--dsw-alias-brand-primary)}
 .wswp-picker-foot{display:flex;justify-content:flex-end;padding:2px 2px 4px}
 .wswp-link{border:0;background:transparent;color:var(--dsw-alias-link);font:inherit;font-size:11.5px;cursor:pointer;padding:2px 4px;border-radius:4px}
@@ -402,7 +406,15 @@ window.__ModuleLoader__.load({
       const revision = tab.navigation.revision
       const [tick, setTick] = React.useState(0)
       const [nonce, setNonce] = React.useState(() => String(Date.now()))
-      const [picking, setPicking] = React.useState(panelId === '')
+      // The tab's own panel lives in `activeId`, seeded from the navigation
+      // record so a re-mounted body shows the same view; `switching` is the
+      // in-tab switcher, never a state the body re-mounts into.
+      const [activeId, setActiveId] = React.useState(() => {
+        const chosen = params.panelId
+        return typeof chosen === 'string' ? chosen : ''
+      })
+      const [switching, setSwitching] = React.useState(false)
+      const [filter, setFilter] = React.useState('')
       const [state, setState] = React.useState({ phase: 'idle', panels: [], warnings: [], workspace: null, error: '' })
 
       React.useEffect(() => {
@@ -429,19 +441,21 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId, tick])
 
-      // Navigating this tab to another panel re-imports the module and leaves
-      // the picker. The first run only records the arrival, so a tab opened
-      // without a panel keeps its picker open.
+      // Navigating this tab to another panel re-imports the module, and the tab
+      // adopts that panel as its own. The picker never re-appears on its own: a
+      // body that re-mounts — after switching conversations and coming back, for
+      // instance — shows this tab's panel again.
       const lastNavigation = React.useRef(`${panelId}:${revision}`)
       React.useEffect(() => {
         const key = `${panelId}:${revision}`
         if (lastNavigation.current === key) return
         lastNavigation.current = key
         setNonce(String(Date.now()))
-        setPicking(false)
+        setSwitching(false)
+        if (panelId !== '') setActiveId(panelId)
       }, [revision, panelId])
 
-      const panel = state.panels.find((row) => row.id === panelId)
+      const panel = state.panels.find((row) => row.id === (panelId === '' ? activeId : panelId))
       const workspace = state.workspace
       const title = panel !== undefined && panel.title !== ''
         ? panel.title
@@ -454,7 +468,8 @@ window.__ModuleLoader__.load({
        * @param {object} row - panel row from the Host.
        */
       const choose = (row) => {
-        setPicking(false)
+        setActiveId(row.id)
+        setSwitching(false)
         tab.actions.openTab(KIND, {
           replaceTab: true,
           params: {
@@ -465,17 +480,47 @@ window.__ModuleLoader__.load({
         })
       }
 
-      /** The chooser shown before a panel is picked, or when the user switches. */
-      const pickerBody = () => {
+      /** The first-pick list: shown only while this tab has no panel at all. */
+      const chooserBody = () => {
         if (state.panels.length === 0) {
           return h('div', { className: 'wswp-note' },
             h('div', null, h('b', null, t('menuEmpty'))),
             h('div', null, t('menuEmptyHint', { path: `${workspace.path}/${workspace.panelsDir}` })))
         }
-        return h(React.Fragment, null,
-          h('div', { className: 'wswp-picker' },
-            h('div', { className: 'wswp-picker-title' }, t('pickTitle')),
-            state.panels.map((row) => h('button', {
+        return h('div', { className: 'wswp-picker' },
+          h('div', { className: 'wswp-picker-title' }, t('pickTitle')),
+          state.panels.map((row) => h('button', {
+            key: row.id,
+            type: 'button',
+            className: 'wswp-picker-row',
+            onClick: () => choose(row),
+          },
+          h('span', { className: 'wswp-picker-icon' },
+            row.icon === null ? h(GridGlyph, null) : h('img', { src: assetUrl(workspace.id, row.dirName, row.icon, 'icon'), alt: '' })),
+          h('span', { className: 'wswp-picker-text' },
+            h('span', { className: 'wswp-picker-name' }, row.title),
+            row.description === '' ? null : h('span', { className: 'wswp-picker-desc' }, row.description)))))
+      }
+
+      /** The switcher: every panel of the workspace, filtered. */
+      const switchBody = () => {
+        const needle = filter.trim().toLowerCase()
+        const rows = needle === '' ? state.panels : state.panels.filter((row) => row.title.toLowerCase().includes(needle))
+        return h('div', { className: 'wswp-switch' },
+          h('div', { className: 'wswp-switch-head' },
+            h('input', {
+              className: 'wswp-switch-filter',
+              type: 'search',
+              autoFocus: true,
+              placeholder: t('filterPlaceholder'),
+              'aria-label': t('filterPlaceholder'),
+              value: filter,
+              onChange: (event) => setFilter(event.target.value),
+            }),
+            h('button', { type: 'button', className: 'wswp-link', onClick: () => setSwitching(false) }, t('cancelPick'))),
+          state.panels.length === 0 ? chooserBody() : h('div', { className: 'wswp-picker' },
+            rows.length === 0 ? h('div', { className: 'wswp-note' }, t('filterEmpty')) : null,
+            rows.map((row) => h('button', {
               key: row.id,
               type: 'button',
               className: 'wswp-picker-row',
@@ -486,11 +531,7 @@ window.__ModuleLoader__.load({
               row.icon === null ? h(GridGlyph, null) : h('img', { src: assetUrl(workspace.id, row.dirName, row.icon, 'icon'), alt: '' })),
             h('span', { className: 'wswp-picker-text' },
               h('span', { className: 'wswp-picker-name' }, row.title),
-              row.description === '' ? null : h('span', { className: 'wswp-picker-desc' }, row.description))))),
-          panelId === ''
-            ? null
-            : h('div', { className: 'wswp-picker-foot' },
-              h('button', { type: 'button', className: 'wswp-link', onClick: () => setPicking(false) }, t('cancelPick'))))
+              row.description === '' ? null : h('span', { className: 'wswp-picker-desc' }, row.description))))))
       }
 
       let body
@@ -500,10 +541,12 @@ window.__ModuleLoader__.load({
         body = h('div', { className: 'wswp-note' }, t('loading'))
       } else if (workspace === null) {
         body = h('div', { className: 'wswp-note' }, t('menuFailed'))
-      } else if (picking || panelId === '') {
-        // A tab opened without a panel (the 开始 card's arrival) always shows
-        // the chooser, whatever the local toggle says.
-        body = pickerBody()
+      } else if (switching) {
+        body = switchBody()
+      } else if (panel === undefined && (panelId === '' || activeId === '')) {
+        // No chosen view: offer the list. This is the only branch that can show
+        // it on its own, and it can only be reached from an empty record.
+        body = chooserBody()
       } else if (panel === undefined) {
         body = h('div', { className: 'wswp-note' },
           h('div', null, h('b', null, t('panelGone'))),
@@ -532,7 +575,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               title: t('reloadHint'),
               'aria-label': t('reload'),
-              disabled: panel === undefined || picking,
+              disabled: panel === undefined || switching,
               onClick: () => setNonce(String(Date.now())),
             }, '⟳'),
             h('button', {
@@ -540,9 +583,9 @@ window.__ModuleLoader__.load({
               type: 'button',
               title: t('switchPanel'),
               'aria-label': t('switchPanel'),
-              'aria-pressed': picking ? 'true' : 'false',
+              'aria-pressed': switching ? 'true' : 'false',
               disabled: state.phase !== 'ready' || state.panels.length === 0,
-              onClick: () => setPicking((value) => !value),
+              onClick: () => setSwitching((value) => !value),
             }, h(ChevronGlyph, null))),
           h('div', { className: 'wswp-tab-body' }, body)))
     }
@@ -601,6 +644,8 @@ window.__ModuleLoader__.load({
       pickTitle: '选择要打开的视图',
       cancelPick: '取消',
       switchPanel: '切换视图',
+      filterPlaceholder: '按名称筛选视图…',
+      filterEmpty: '没有名称匹配的视图',
       reload: '重新加载',
       reloadHint: '重新导入入口模块并重挂视图',
       loading: '正在读取视图目录…',
@@ -608,7 +653,7 @@ window.__ModuleLoader__.load({
       menuEmptyHint: '在 {path} 下建一个视图目录（panel.json + 入口模块）',
       menuFailed: '视图接口调用失败',
       panelGone: '这个视图已经不在了',
-      panelGoneHint: '重新打开一次「工作区视图」，或在 {path} 下重新创建它。',
+      panelGoneHint: '它可能已被删除或改名。点右上角「切换视图」另选一个，或在 {path} 下重新创建它。',
       warnings: '发现 {n} 条提示',
     }
 
@@ -618,6 +663,8 @@ window.__ModuleLoader__.load({
       pickTitle: 'Choose a view to open',
       cancelPick: 'Cancel',
       switchPanel: 'Switch view',
+      filterPlaceholder: 'Filter views by name…',
+      filterEmpty: 'No view matches that name',
       reload: 'Reload',
       reloadHint: 'Re-import the entry module and remount the view',
       loading: 'Reading the view directory…',
@@ -625,7 +672,7 @@ window.__ModuleLoader__.load({
       menuEmptyHint: 'Create a view directory under {path} (panel.json + an entry module)',
       menuFailed: 'The view API call failed',
       panelGone: 'This view is gone',
-      panelGoneHint: 'Open Workspace views again, or recreate it under {path}.',
+      panelGoneHint: 'It may have been removed or renamed. Use “Switch view”, or recreate it under {path}.',
       warnings: '{n} notice(s)',
     }
 
