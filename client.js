@@ -135,6 +135,97 @@ window.__ModuleLoader__.load({
       return `${ROUTE}/asset?${query.toString()}`
     }
 
+    /**
+     * Identify this tab inside its workspace state file.
+     *
+     * A page tab's persisted `contentId` is fixed (`sidebar://<kind>`), but the
+     * layout keeps pages in a fixed order within their pane, so a tab's position
+     * among this plugin's tabs is stable while the window is open. Two open tabs
+     * therefore never claim the same token; reopening one may swap the order,
+     * which at worst swaps two remembered views.
+     * @param {object} tab - the framework tab record.
+     * @returns {string} a token no other open tab of this type uses.
+     */
+    function tabToken(tab) {
+      const id = String(tab.id)
+      const content = String(tab.contentId ?? '')
+      return /^tab[1-9][0-9]*$/.test(id) ? id : content.slice(0, 64)
+    }
+
+    /** Icon URLs by view id, so a tab can paint its logo again after a reload. */
+    const iconCache = new Map()
+    const CACHE_LIMIT = 64
+
+    /**
+     * Remember one view's icon for this page lifetime.
+     * @param {string} panelId - view id.
+     * @param {string} url - asset URL, or '' for none.
+     */
+    function rememberIcon(panelId, url) {
+      if (panelId === '') return
+      if (iconCache.size >= CACHE_LIMIT && !iconCache.has(panelId)) iconCache.delete(iconCache.keys().next().value)
+      iconCache.set(panelId, url)
+    }
+
+    /**
+     * Pick the icon a chip should paint.
+     * @param {string} panelId - view id from params, or '' when restored without them.
+     * @param {unknown} iconUrl - the navigation params' icon, when present.
+     * @returns {string} URL, or '' to fall back to this plugin's mark.
+     */
+    function iconFor(panelId, iconUrl) {
+      if (typeof iconUrl === 'string' && iconUrl !== '') return iconUrl
+      return iconCache.get(panelId) ?? ''
+    }
+
+    /** The workspace's remembered per-view JSON, refreshed with every list. */
+    const viewState = new Map()
+
+    /**
+     * Read one view's remembered JSON from the cache.
+     * @param {string} id - view id.
+     * @returns {unknown} the value, or null.
+     */
+    function savedState(id) {
+      return viewState.has(id) ? viewState.get(id) : null
+    }
+
+    /** Resolutions keyed by tab id, read by the chip that sits beside a body. */
+    const publishedViews = new Map()
+
+    /**
+     * Publish one tab's resolved view so its chip can render it, and re-render
+     * subscribers when it changes.
+     * @param {{tabId: string, panelId: string, title: string}} entry - what the body shows.
+     * @returns {void}
+     */
+    function publishView(entry) {
+      const current = publishedViews.get(entry.tabId)
+      if (current !== undefined && current.panelId === entry.panelId && current.title === entry.title) return
+      publishedViews.set(entry.tabId, entry)
+      queueMicrotask(() => { for (const listener of viewListeners) listener() })
+    }
+
+    /** Chip subscribers. */
+    const viewListeners = new Set()
+
+    /**
+     * Read the latest published view for one tab.
+     * @param {string} tabId - framework tab id.
+     * @returns {{tabId: string, panelId: string, title: string} | null} the entry, or null.
+     */
+    function usePublishedView(tabId) {
+      const [, setVersion] = React.useState(0)
+      React.useEffect(() => {
+        const bump = () => setVersion((value) => value + 1)
+        viewListeners.add(bump)
+        // A body may publish before this chip mounted; catch up once.
+        if (publishedViews.has(tabId)) bump()
+        return () => { viewListeners.delete(bump) }
+      }, [tabId])
+      return publishedViews.get(tabId) ?? null
+    }
+
     /** Turn anything thrown into one readable sentence. */
     function messageOf(error) {
       if (error instanceof Error && error.message) return error.message
@@ -151,7 +242,7 @@ window.__ModuleLoader__.load({
      * @param {object} input - identity of the mounted panel.
      * @returns {object} the panel API.
      */
-    function panelApi({ workspace, panel, sessionId, reload }) {
+    function panelApi({ workspace, panel, sessionId, token, reload }) {
       const workspaceId = workspace.id
       return {
         React,
@@ -199,6 +290,51 @@ window.__ModuleLoader__.load({
               return data.value
             },
           },
+        state: {
+          /**
+           * The JSON this view saved last time (in this workspace).
+           * @returns {Promise<unknown>} the saved value, or null.
+           */
+          load: async (id) => {
+            // `id` keys the memory; the tab token only says which panel tab asks.
+            // The list call already delivered every view's JSON, so the cache
+            // answers without another round trip; the read stays as the fallback
+            // for a view that saved something the list did not carry.
+            if (viewState.has(id)) return viewState.get(id)
+            try {
+              const data = await call('state', { sessionId, panelId: id })
+              if (data.view !== undefined && data.view !== null) viewState.set(id, data.view)
+              return data.view === undefined ? null : data.view
+            } catch (error) {
+              console.warn('[workspace-panels] api.state.load failed', error)
+              return null
+            }
+          },
+          /**
+           * Save JSON for this view; passing null forgets it.
+           * @param {unknown} value - JSON-serializable value.
+           * @returns {Promise<void>} completion.
+           */
+          save: async (id, value) => {
+            // `id` keys the memory; the tab token only identifies which panel tab
+            // is writing, so it must never be recorded as the view itself.
+            try {
+              await call('remember', {
+                sessionId,
+                // The workspace the page already resolved: a view must never have
+                // to know which workspace it belongs to.
+                workspaceId: workspace?.id,
+                token,
+                panelId: panel?.id ?? id,
+                viewId: id,
+                view: value,
+              })
+              viewState.set(id, value)
+            } catch (error) {
+              console.warn('[workspace-panels] api.state.save failed', error)
+            }
+          },
+        },
         theme: {
           /** @returns {'light' | 'dark'} the color scheme the page is showing. */
           get scheme() {
@@ -225,7 +361,7 @@ window.__ModuleLoader__.load({
      * @param {object} props - React props.
      * @returns {any} React node.
      */
-    function PanelSurface({ workspace, panel, sessionId, nonce, reload, onFailure }) {
+    function PanelSurface({ workspace, panel, sessionId, token, nonce, reload, onFailure }) {
       const hostRef = React.useRef(null)
       const [mountNode, setMountNode] = React.useState(null)
       const [module, setModule] = React.useState(null)
@@ -279,7 +415,7 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (mountNode === null || module === null) return undefined
-        const api = panelApi({ workspace, panel, sessionId, reload })
+        const api = panelApi({ workspace, panel, sessionId, token, reload })
         let teardown
         try {
           const Component = typeof module.createPanel === 'function'
@@ -322,7 +458,7 @@ window.__ModuleLoader__.load({
           }
           while (mountNode.firstChild !== null) mountNode.removeChild(mountNode.firstChild)
         }
-      }, [mountNode, module, workspace.id, panel.dirName, nonce])
+      }, [mountNode, module, workspace.id, panel.dirName, sessionId, token, nonce])
 
       return h(React.Fragment, null,
         failure === '' ? null : h('div', { className: 'wswp-err' }, failure),
@@ -402,7 +538,9 @@ window.__ModuleLoader__.load({
     function PanelTabBody({ sessionId, t, useTabInfo }) {
       const { tab } = useTabInfo()
       const params = tab.navigation.params ?? {}
-      const panelId = typeof params.panelId === 'string' ? params.panelId : ''
+      // Read before any effect closure: the navigation record decides which view
+      // this tab shows, and a restored tab arrives without params (see below).
+      const recorded = typeof params.panelId === 'string' && params.panelId !== '' ? params.panelId : ''
       const revision = tab.navigation.revision
       const [tick, setTick] = React.useState(0)
       const [nonce, setNonce] = React.useState(() => String(Date.now()))
@@ -415,20 +553,30 @@ window.__ModuleLoader__.load({
       })
       const [switching, setSwitching] = React.useState(false)
       const [filter, setFilter] = React.useState('')
-      const [state, setState] = React.useState({ phase: 'idle', panels: [], warnings: [], workspace: null, error: '' })
+      const [state, setState] = React.useState({ phase: 'idle', panels: [], warnings: [], workspace: null, error: '', remembered: '' })
 
       React.useEffect(() => {
         let disposed = false
         setState((current) => (current.phase === 'idle' ? { ...current, phase: 'loading' } : current))
+        const token = tabToken(tab)
         call('list', { sessionId }).then(
           (data) => {
             if (disposed) return
+            const views = data.state !== null && typeof data.state === 'object' && typeof data.state.views === 'object'
+              ? data.state.views
+              : {}
+            for (const [id, value] of Object.entries(views)) viewState.set(id, value)
+            const records = data.state !== null && typeof data.state === 'object' && typeof data.state.tabs === 'object'
+              ? data.state.tabs.byTab ?? {}
+              : {}
+            const remembered = typeof records[token]?.panelId === 'string' ? records[token].panelId : ''
             setState({
               phase: 'ready',
               panels: Array.isArray(data.panels) ? data.panels : [],
               warnings: Array.isArray(data.warnings) ? data.warnings : [],
               workspace: data.workspace ?? null,
               error: '',
+              remembered,
             })
           },
           (error) => {
@@ -445,6 +593,7 @@ window.__ModuleLoader__.load({
       // adopts that panel as its own. The picker never re-appears on its own: a
       // body that re-mounts — after switching conversations and coming back, for
       // instance — shows this tab's panel again.
+      const panelId = recorded !== '' ? recorded : activeId
       const lastNavigation = React.useRef(`${panelId}:${revision}`)
       React.useEffect(() => {
         const key = `${panelId}:${revision}`
@@ -455,13 +604,35 @@ window.__ModuleLoader__.load({
         if (panelId !== '') setActiveId(panelId)
       }, [revision, panelId])
 
-      const panel = state.panels.find((row) => row.id === (panelId === '' ? activeId : panelId))
+      // A restored tab arrives with no params: the workspace's own record says
+      // which view the tab at this position showed. `activeId` covers the moment
+      // before that record is loaded, and a choice made in this page.
+      const remembered = typeof state.remembered === 'string' ? state.remembered : ''
+      const viewId = recorded !== '' ? recorded : remembered !== '' ? remembered : activeId
+      const panel = state.panels.find((row) => row.id === viewId)
+
+      // Announce the resolved view so the chip beside this body paints it too.
+      React.useEffect(() => {
+        publishView({ tabId: String(tab.id), panelId: viewId, title: panel?.title ?? '' })
+      }, [tab.id, viewId, panel?.title])
       const workspace = state.workspace
       const title = panel !== undefined && panel.title !== ''
         ? panel.title
         : typeof params.panelTitle === 'string' && params.panelTitle !== ''
           ? params.panelTitle
           : t('tabTitle')
+
+      // Tell the workspace which view this tab shows, so a later page load (or a
+      // DSH restart) can restore it. Writing the same value again is free.
+      React.useEffect(() => {
+        if (viewId === '' || state.phase !== 'ready' || state.remembered === viewId) return undefined
+        let disposed = false
+        call('remember', { sessionId, token: tabToken(tab), panelId: viewId }).then(
+          () => { if (!disposed) setState((current) => ({ ...current, remembered: viewId })) },
+          () => {},
+        )
+        return () => { disposed = true }
+      }, [sessionId, viewId, state.phase, state.remembered])
 
       /**
        * Open one panel in this tab.
@@ -470,13 +641,11 @@ window.__ModuleLoader__.load({
       const choose = (row) => {
         setActiveId(row.id)
         setSwitching(false)
+        const icon = row.icon === null || workspace === null ? '' : assetUrl(workspace.id, row.dirName, row.icon, 'icon')
+        rememberIcon(row.id, icon)
         tab.actions.openTab(KIND, {
           replaceTab: true,
-          params: {
-            panelId: row.id,
-            panelTitle: row.title,
-            iconUrl: row.icon === null || workspace === null ? '' : assetUrl(workspace.id, row.dirName, row.icon, 'icon'),
-          },
+          params: { panelId: row.id, panelTitle: row.title, iconUrl: icon },
         })
       }
 
@@ -558,6 +727,7 @@ window.__ModuleLoader__.load({
             workspace,
             panel,
             sessionId,
+            token: tabToken(tab),
             nonce,
             reload: () => setNonce(String(Date.now())),
             onFailure: () => {},
@@ -598,8 +768,17 @@ window.__ModuleLoader__.load({
     function PanelTabTitle({ t, useTabInfo }) {
       const { tab } = useTabInfo()
       const params = tab.navigation.params ?? {}
-      const title = typeof params.panelTitle === 'string' && params.panelTitle !== '' ? params.panelTitle : t('tabTitle')
-      const icon = typeof params.iconUrl === 'string' && params.iconUrl !== '' ? params.iconUrl : ''
+      // The chip and the body agree on the view: params first, then whatever the
+      // body resolved from the workspace record and published here.
+      const adopt = usePublishedView(String(tab.id))
+      const own = typeof params.panelId === 'string' ? params.panelId : ''
+      const panelId = own !== '' ? own : adopt?.panelId ?? ''
+      const recordTitle = typeof tab.title === 'string' ? tab.title : ''
+      const title = typeof params.panelTitle === 'string' && params.panelTitle !== ''
+        ? params.panelTitle
+        : adopt !== null && adopt.title !== '' ? adopt.title
+          : recordTitle !== '' && recordTitle !== t('tabTitle') ? recordTitle : t('tabTitle')
+      const icon = iconFor(panelId, params.iconUrl)
       // The chip lays out its title as one row: a glyph, then the text. The
       // panel's own icon goes there, so two panel tabs are told apart by their
       // logos before their names.

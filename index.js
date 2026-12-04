@@ -22,7 +22,7 @@
  * registers for agents.
  */
 
-import { readFile, readdir, realpath, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -385,6 +385,68 @@ function registerSkill(ctx, config) {
 
 
 /**
+ * Where the plugin keeps per-view memory inside one workspace.
+ *
+ * A panel tab's own navigation record does not survive a restart: the right
+ * Sidebar persists a tab's kind, contentId and title only. So the small facts a
+ * view needs to come back the way the user left it — which view each open tab
+ * shows, and a view's own remembered state — live here, on disk, next to the
+ * views they belong to.
+ */
+
+/** Panel tabs remembered per workspace before the oldest are dropped. */
+const MAX_REMEMBERED_TABS = 16
+
+/** Per-view state is JSON; a runaway view must not fill the file. */
+const MAX_VIEW_STATE_BYTES = 16 * 1024
+
+/** Panel ids are slugs or transport-shaped keys. */
+const PANEL_KEY_RE = /^[A-Za-z0-9._:-]{1,64}$/
+
+/**
+ * Read one workspace's state file, tolerating absence and corruption.
+ * @param {string} file - absolute state file path.
+ * @param {import('cordis').Context} ctx - plugin context, for the warning log.
+ * @returns {Promise<{version: number, tabs: {seq: number, byTab: Record<string, object>}, views: Record<string, unknown>}>} state.
+ */
+async function readState(file, ctx) {
+  const empty = { version: 1, tabs: { seq: 0, byTab: {} }, views: {} }
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'))
+    if (parsed === null || typeof parsed !== 'object') return empty
+    const tabs = parsed.tabs !== null && typeof parsed.tabs === 'object' ? parsed.tabs : {}
+    const views = parsed.views !== null && typeof parsed.views === 'object' ? parsed.views : {}
+    return {
+      version: 1,
+      tabs: {
+        seq: Number.isFinite(tabs.seq) ? Number(tabs.seq) : 0,
+        byTab: tabs.byTab !== null && typeof tabs.byTab === 'object' ? tabs.byTab : {},
+      },
+      views: views !== null && typeof views === 'object' ? views : {},
+    }
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+      ctx.logger?.warn?.('workspace-panels: 状态文件读取失败，按空状态处理 %s', String(error?.message ?? error))
+    }
+    return empty
+  }
+}
+
+/**
+ * Write one workspace's state file atomically.
+ * @param {string} dir - directory to create when missing.
+ * @param {string} file - absolute state file path.
+ * @param {object} state - state to persist.
+ * @returns {Promise<void>} completion.
+ */
+async function writeState(dir, file, state) {
+  await mkdir(dir, { recursive: true })
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+  await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+  await rename(temporary, file)
+}
+
+/**
  * Host half entry point.
  * @param {import('cordis').Context} ctx - plugin Context.
  * @param {unknown} rawConfig - the Loader row's config.
@@ -554,6 +616,11 @@ export function apply(ctx, rawConfig) {
     }
   }
 
+  /** Absolute state file for one workspace: `<panelsDir>/.state.json`. */
+  const stateFileOf = (workspace) => join(workspace.path, config.panelsDir, '.state.json')
+  /** Directory that state file lives in. */
+  const stateDirOf = (workspace) => join(workspace.path, config.panelsDir)
+
   /**
    * Apply the browser-trust fence; true when the request was already answered.
    * @param {import('node:http').IncomingMessage} req - request.
@@ -659,6 +726,57 @@ export function apply(ctx, rawConfig) {
         return
       }
 
+      // ── /state — the workspace remembers which view each tab shows ──────────
+      if (action === 'state') {
+        const token = typeof body.token === 'string' && body.token !== '' ? body.token.slice(0, 64) : undefined
+        const wanted = textField(body, 'panelId')
+        try {
+          const state = await readState(stateFileOf(workspace), ctx)
+          const view = wanted !== undefined && PANEL_KEY_RE.test(wanted) ? state.views[wanted] : undefined
+          sendJson(res, 200, {
+            ok: true,
+            panelId: token === undefined ? null : state.tabs.byTab[token]?.panelId ?? null,
+            view: view === undefined ? null : view,
+          })
+        } catch (error) {
+          sendError(res, 500, 'state-failed', String(error?.message ?? error))
+        }
+        return
+      }
+
+      if (action === 'remember') {
+        const token = typeof body.token === 'string' && body.token !== '' ? body.token.slice(0, 64) : undefined
+        const panelId = textField(body, 'panelId')
+        if (panelId === undefined || !PANEL_KEY_RE.test(panelId)) {
+          sendError(res, 400, 'bad-request', '缺少合法的 panelId')
+          return
+        }
+        try {
+          const state = await readState(stateFileOf(workspace), ctx)
+          if (token !== undefined) {
+            state.tabs.seq += 1
+            state.tabs.byTab[token] = { panelId, at: state.tabs.seq }
+            const entries = Object.entries(state.tabs.byTab)
+            if (entries.length > MAX_REMEMBERED_TABS) {
+              entries.sort((a, b) => (Number(b[1]?.at) || 0) - (Number(a[1]?.at) || 0))
+              state.tabs.byTab = Object.fromEntries(entries.slice(0, MAX_REMEMBERED_TABS))
+            }
+          }
+          if (body.view !== undefined) {
+            // `viewId` names the view whose memory this is; the tab token in
+            // `panelId` only identifies the panel tab that wrote it.
+            const viewId = typeof body.viewId === 'string' && PANEL_KEY_RE.test(body.viewId) ? body.viewId : panelId
+            const text = JSON.stringify(body.view)
+            if (text.length <= MAX_VIEW_STATE_BYTES) state.views[viewId] = body.view
+          }
+          await writeState(stateDirOf(workspace), stateFileOf(workspace), state)
+          sendJson(res, 200, { ok: true })
+        } catch (error) {
+          sendError(res, 500, 'state-failed', String(error?.message ?? error))
+        }
+        return
+      }
+
       if (action === 'list') {
         try {
           const discovery = await discoverPanels(workspace.path, config.panelsDir)
@@ -673,6 +791,7 @@ export function apply(ctx, rawConfig) {
             },
             panels: discovery.panels,
             warnings: discovery.warnings,
+            state: await readState(stateFileOf(workspace), ctx),
           })
         } catch (error) {
           sendError(res, 500, 'list-failed', String(error?.message ?? error))

@@ -17,13 +17,13 @@ DSH 的右侧栏原本是"把某个事实看近一点"的地方：文件、Git�
 DSH 插件页 → **添加插件**，填入：
 
 ```
-github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.4
+github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.6
 ```
 
 或者让 Agent 用 `plugin_manager` 装同一个规格：
 
 ```text
-plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.4
+plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.6
 ```
 
 安装后无需配置。装的是 git tag 快照；升级换 tag 重装即可（见 [开发](#开发)）。
@@ -109,6 +109,7 @@ export function mount(container, api) {
 | `api.reload()` | 重新导入入口模块并重挂视图 |
 | `api.log(...)` / `api.error(...)` | 带视图前缀的控制台输出 |
 | `api.host.call(method, args)` | 调本视图 Host 模块的方法（仅声明了 `host` 时存在） |
+| `api.state.load(id)` / `api.state.save(id, value)` | 视图自己的持久化记忆（任意 JSON，≤16 KiB），存在工作区的 `.dsh/panels/.state.json` |
 
 ## Host 模块
 
@@ -243,7 +244,8 @@ cp -r examples/self-check <workspace>/.dsh/panels/my-view
 - 视图发出的请求受浏览器同源/CORS 约束；读工作区文件只能走 `api.files` 或 Host 模块。
 - 同一视图可以同时开在多个标签页里：入口模块会被实例化多份，不要用模块级全局变量存状态（Host 模块的模块级变量则是跨请求共享的，可用作缓存）。
 - 标签页切走后视图保持挂载：定时器与轮询继续跑，重任务请自己按 `document.visibilityState` 降频。
-- 「切回会话后回到选择列表」这个问题已在 0.1.0-alpha.4 修掉：现在标签页只认它自己的导航记录（或本次打开时选的视图），只有「切换视图」才会显式打开列表。
+- 「切回会话后回到选择列表」已在 0.1.0-alpha.4 修掉：标签页只认它自己的导航记录（或本次打开时选的视图），只有「切换视图」才会显式打开列表。
+- **重启后的选择靠工作区自己的记录（0.1.0-alpha.6）**：右侧栏只持久化页签的 `kind / contentId / title`，导航参数不落盘。插件在工作区里维护 `<工作区>/.dsh/panels/.state.json`：每个面板页签记住自己显示的视图，恢复时按同一条记录还原；视图还能通过 `api.state` 自己存任意 JSON。局限：页签的 token 用的是 DSH 的页签 id（页面内稳定），DSH 重启后 id 可能重新分配，此时可能落到同一工作区里另一个已记录的视图。
 - 「开始」页的卡片由谁渲染取决于 profile：装了接管「开始」页的插件时，卡片点击固定是"开标签页"，插件拿不到卡片级菜单。
 
 ## License
