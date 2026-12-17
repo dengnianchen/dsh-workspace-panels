@@ -17,18 +17,20 @@ DSH 的右侧栏原本是"把某个事实看近一点"的地方：文件、Git�
 DSH 插件页 → **添加插件**，填入：
 
 ```
-github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.6
+github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.7
 ```
 
 或者让 Agent 用 `plugin_manager` 装同一个规格：
 
 ```text
-plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.6
+plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.7
 ```
 
 安装后无需配置。装的是 git tag 快照；升级换 tag 重装即可（见 [开发](#开发)）。
 
-要求：DSH `0.2.2-rc.3` 或其兼容版本，Node ≥ 20。
+要求：DSH `0.3.0-rc.3`（`0.3.x`），Node ≥ 20。
+
+> DSH 0.3 起路由默认要求认证、由 Host 统一做准入。0.1.0-alpha.6 及更早用的 `ctx.connection.requestRejection` 已被上游移除，升级后所有面板接口会直接 400（界面显示"视图接口调用失败"）。0.1.0-alpha.7 改用 `webServer.register({ auth: 'required' })` 修复。
 
 ## 用法
 
@@ -173,7 +175,7 @@ export async function createHandlers(context) {
 
 ## 路由
 
-一条前缀路由 `/dsh-workspace-panels`，全部请求先过 `ctx.connection.requestRejection`（Host/Origin 栅栏 + 浏览器认证）：
+一条前缀路由 `/dsh-workspace-panels`，以 `auth: 'required'` 注册；DSH 在进入 handler 前完成浏览器认证与 Host/Origin 栅栏，未认证请求直接 401/403：
 
 | 路由 | 方法 | 作用 |
 |---|---|---|
@@ -187,14 +189,14 @@ export async function createHandlers(context) {
 
 - **只认已注册的工作区**：浏览器只交 `sessionId`；主机用工作区注册表（会话成员关系，回落到会话工作目录）解析出工作区，再把它给的路径与工作区根做 `realpath` 比对，符号链接也走不出去。
 - **不跨工作区**：视图列表永远按当前会话所属工作区计算，别的目录不会被扫描。
-- **信任栅栏**：每个请求都过 DSH 的 Host/Origin 栅栏与浏览器认证，没有 Cookie 的一律 401。
+- **信任栅栏**：路由声明 `auth: 'required'`，由 DSH 的 WebServer 准入做 Host/Origin 栅栏与浏览器认证，没有 Cookie 的一律 401；插件不再自己检查请求头。
 - **视图代码 = 工作区代码**：入口模块在页面同源上下文运行（能发同源请求、能读它自己目录下的资源）；Host 模块在 Host 进程里带完整权限。两者都按"工作区里的一段可执行代码"对待，插件不提供沙箱。
 
 ## 状态
 
 `0.1.0-alpha.1` 是 alpha：接口（`api`、`panel.json` 字段、配置键）可能还会变。
 
-已实测（DSH `0.2.2-rc.3` + Chromium）：
+已实测（DSH `0.3.0-rc.3` + Chromium）：
 
 - 「开始」页出现卡片，点开在侧栏打开视图标签页，选中后标题与图标换成该视图的；
 - 同时开两个视图标签页，各自渲染互不影响；
@@ -247,6 +249,7 @@ cp -r examples/self-check <workspace>/.dsh/panels/my-view
 - 「切回会话后回到选择列表」已在 0.1.0-alpha.4 修掉：标签页只认它自己的导航记录（或本次打开时选的视图），只有「切换视图」才会显式打开列表。
 - **重启后的选择靠工作区自己的记录（0.1.0-alpha.6）**：右侧栏只持久化页签的 `kind / contentId / title`，导航参数不落盘。插件在工作区里维护 `<工作区>/.dsh/panels/.state.json`：每个面板页签记住自己显示的视图，恢复时按同一条记录还原；视图还能通过 `api.state` 自己存任意 JSON。局限：页签的 token 用的是 DSH 的页签 id（页面内稳定），DSH 重启后 id 可能重新分配，此时可能落到同一工作区里另一个已记录的视图。
 - 「开始」页的卡片由谁渲染取决于 profile：装了接管「开始」页的插件时，卡片点击固定是"开标签页"，插件拿不到卡片级菜单。
+- **DSH 升级到 0.3 后接口 400（0.1.0-alpha.7 修复）**：0.3 删除了 `connection.requestRejection`，改为在 `webServer.register` 上声明 `auth`。旧版插件保留的信任栅栏在 0.3 上会抛错，被 WebServer 兜底成 400（界面显示"视图接口调用失败 / 接口返回 HTTP 400"）。现在路由按 0.3 的 `auth: 'required'` 注册，未认证请求由 Host 返回 401。
 
 ## License
 
