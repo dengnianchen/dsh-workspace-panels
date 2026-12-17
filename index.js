@@ -14,8 +14,11 @@
  *   2. Panel discovery. `<workspace>/<panelsDir>/<panel>/panel.json` plus its
  *      entry module; nothing outside that layout is ever listed, so the
  *      sidebar can only offer panels that belong to the workspace in view.
- *   3. Trust. Every route applies the Harness browser-trust fence
- *      (`ctx.connection.requestRejection`) before reading anything.
+ *   3. Trust. The route is registered with `auth: 'required'`, so the Host
+ *      admits it only for an authenticated browser Peer before any handler
+ *      runs (DSH 0.3 route admission). The plugin does no header check of its
+ *      own; it used the `connection.requestRejection` fence before DSH 0.3
+ *      moved that decision into `webServer.register`.
  *
  * The panel module format, including the `api` object handed to it, is
  * documented in `assets/workspace-panels.md` — the skill this same plugin
@@ -621,29 +624,13 @@ export function apply(ctx, rawConfig) {
   /** Directory that state file lives in. */
   const stateDirOf = (workspace) => join(workspace.path, config.panelsDir)
 
-  /**
-   * Apply the browser-trust fence; true when the request was already answered.
-   * @param {import('node:http').IncomingMessage} req - request.
-   * @param {import('node:http').ServerResponse} res - response.
-   * @returns {boolean} whether the request was rejected.
-   */
-  const rejected = (req, res) => {
-    const connection = ctx.get('connection')
-    if (connection === undefined) {
-      sendError(res, 403, 'no-trust-service', '当前部署没有连接信任服务，面板接口已拒绝')
-      return true
-    }
-    const rejection = connection.requestRejection({ headers: req.headers })
-    if (rejection === undefined) return false
-    sendError(res, rejection, 'untrusted', '请求未通过浏览器信任校验')
-    return true
-  }
-
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: ROUTE_PREFIX,
+    // The Host admits only an authenticated browser Peer (a token session or a
+    // valid cookie); the handler is never reached without one.
+    auth: 'required',
     handler: async (req, res) => {
-      if (rejected(req, res)) return
       const url = new URL(req.url ?? '/', 'http://dsh.invalid')
       const action = url.pathname.slice(ROUTE_PREFIX.length).replace(/^\//, '')
 
