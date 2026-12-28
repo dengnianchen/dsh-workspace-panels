@@ -501,6 +501,29 @@ export function apply(ctx, rawConfig) {
   const config = resolveConfig(rawConfig)
 
   /**
+   * Resolve one workspace's main directory across DSH versions.
+   *
+   * DSH 0.4 removed `Workspace.path`: a workspace now owns an environment and
+   * its default environment's main directory is the directory new Sessions
+   * start in. Older releases still expose `path`, so prefer it when present.
+   *
+   * @param {object} registry - workspace registry service.
+   * @param {object} workspace - workspace record.
+   * @returns {string | undefined} canonical main directory.
+   */
+  const workspaceDirectoryOf = (registry, workspace) => {
+    if (typeof workspace?.path === 'string' && workspace.path !== '') return workspace.path
+    const environmentId = workspace?.defaultEnvironmentId
+    if (environmentId === undefined) return undefined
+    try {
+      const directory = registry?.environments?.mainDirectory?.(environmentId)
+      return typeof directory === 'string' && directory !== '' ? directory : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * Resolve one browser-supplied workspace id to its canonical directory.
    * @param {string} workspaceId - Workspace id from the browser.
    * @returns {{id: string, title: string, path: string} | undefined} workspace record.
@@ -511,7 +534,9 @@ export function apply(ctx, rawConfig) {
     if (registry === undefined) return undefined
     const workspace = registry.get(workspaceId)
     if (workspace === undefined) return undefined
-    return { id: String(workspace.id), title: workspace.title, path: workspace.path }
+    const path = workspaceDirectoryOf(registry, workspace)
+    if (path === undefined) return undefined
+    return { id: String(workspace.id), title: workspace.title, path }
   }
 
   /**
@@ -529,12 +554,17 @@ export function apply(ctx, rawConfig) {
     } catch {
       member = undefined
     }
-    if (member !== undefined) return { id: String(member.id), title: member.title, path: member.path }
+    if (member !== undefined) {
+      const path = workspaceDirectoryOf(registry, member)
+      if (path !== undefined) return { id: String(member.id), title: member.title, path }
+    }
     const cwd = ctx.get('sessions')?.get?.(sessionId)?.header?.cwd
     if (typeof cwd !== 'string' || cwd === '') return undefined
     try {
       const workspace = await registry.resolveByPath(cwd)
-      return workspace === undefined ? undefined : { id: String(workspace.id), title: workspace.title, path: workspace.path }
+      if (workspace === undefined) return undefined
+      const path = workspaceDirectoryOf(registry, workspace)
+      return path === undefined ? undefined : { id: String(workspace.id), title: workspace.title, path }
     } catch {
       // A missing directory makes resolveByPath reject; that is "no workspace", not a failure.
       return undefined
