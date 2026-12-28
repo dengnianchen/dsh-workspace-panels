@@ -17,20 +17,22 @@ DSH 的右侧栏原本是"把某个事实看近一点"的地方：文件、Git�
 DSH 插件页 → **添加插件**，填入：
 
 ```
-github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.7
+github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.8
 ```
 
 或者让 Agent 用 `plugin_manager` 装同一个规格：
 
 ```text
-plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.7
+plugin_manager action=install_bundle target=github:dengnianchen/dsh-workspace-panels#v0.1.0-alpha.8
 ```
 
 安装后无需配置。装的是 git tag 快照；升级换 tag 重装即可（见 [开发](#开发)）。
 
-要求：DSH `0.3.0-rc.3`（`0.3.x`），Node ≥ 20。
+要求：DSH `>=0.3.0-rc.3 <0.5.0-0`（`0.3.x` / `0.4.x`），Node ≥ 20。
 
 > DSH 0.3 起路由默认要求认证、由 Host 统一做准入。0.1.0-alpha.6 及更早用的 `ctx.connection.requestRejection` 已被上游移除，升级后所有面板接口会直接 400（界面显示"视图接口调用失败"）。0.1.0-alpha.7 改用 `webServer.register({ auth: 'required' })` 修复。
+>
+> DSH 0.4 起 `Workspace.path` 被移除，工作区目录改由默认环境提供。0.1.0-alpha.8 改用 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` 解析，并保留旧版 `path` 的回落，因此在 0.3 与 0.4 上都能用。
 
 ## 用法
 
@@ -196,7 +198,7 @@ export async function createHandlers(context) {
 
 `0.1.0-alpha.1` 是 alpha：接口（`api`、`panel.json` 字段、配置键）可能还会变。
 
-已实测（DSH `0.3.0-rc.3` + Chromium）：
+已实测（DSH `0.3.0-rc.3`、`0.4.0-rc.1` + Chromium）：
 
 - 「开始」页出现卡片，点开在侧栏打开视图标签页，选中后标题与图标换成该视图的；
 - 同时开两个视图标签页，各自渲染互不影响；
